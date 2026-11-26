@@ -78,12 +78,25 @@ A high-performance Terminal UI (TUI) program written in Rust for displaying and 
 
 ---
 
+## Database mode (`db_mode` / `--db-mode`)
+
+- `tree` (default): legacy DB; each commit ID directory (`sha`) is a commit of the
+  expanded tree (`downstream_repo`), and `suse-commit`/`distro-commit` is the
+  kernel-source commit.
+- `ksource`: each commit ID directory (`sha`) is a commit of kernel-source.git
+  (`suse_repo`), and `tree-commit` is the expanded-tree commit (`downstream_repo`).
+  `distro-commit` no longer exists.
+
+Use `--db-mode ksource` or `"db_mode": "ksource"` in the config file for the new DB.
+In both modes `%c` expands to the expanded-tree commit and `%s` to the kernel-source commit.
+
 ## Configuration (`kreview-ui.json`)
 
 The program loads configurations automatically. An example JSON structure:
 
 ```json
 {
+  "db_mode": "tree",
   "database_path": "/home/tiwai/tmp/kreviews/db",
   "default_branch": "SLE12-SP3-TD",
   "downstream_repo": "/home/tiwai/kernel/suse/expand/kernel",

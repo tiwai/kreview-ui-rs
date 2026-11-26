@@ -4,8 +4,31 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// How commit IDs in the review database are to be interpreted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum DbMode {
+    /// Legacy: directory/`sha` is the commit ID of the expanded tree.
+    #[default]
+    Tree,
+    /// New: directory/`sha` is the kernel-source.git commit ID, and
+    /// `tree-commit` holds the expanded tree commit ID.
+    Ksource,
+}
+
+impl std::str::FromStr for DbMode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "tree" => Ok(DbMode::Tree),
+            "ksource" => Ok(DbMode::Ksource),
+            _ => Err(format!("Invalid db_mode '{}' (expected tree or ksource)", s)),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub db_mode: DbMode,
     pub database_path: PathBuf,
     pub default_branch: String,
     pub downstream_repo: Option<PathBuf>,
@@ -25,6 +48,7 @@ pub struct Config {
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ConfigJson {
+    pub db_mode: Option<String>,
     pub database_path: Option<String>,
     pub default_branch: Option<String>,
     pub downstream_repo: Option<String>,
@@ -56,6 +80,7 @@ impl Default for Config {
             PathBuf::from(".local/kreview-ui/notes")
         };
         Config {
+            db_mode: DbMode::default(),
             database_path: PathBuf::from("./kreviews"),
             default_branch: "SLE12-SP3-TD".to_string(),
             downstream_repo: None,
@@ -131,6 +156,12 @@ impl Config {
     }
 
     pub fn apply_json(&mut self, json: ConfigJson) {
+        if let Some(mode) = json.db_mode {
+            match mode.parse::<DbMode>() {
+                Ok(m) => self.db_mode = m,
+                Err(err) => eprintln!("Warning: {}", err),
+            }
+        }
         if let Some(db_path) = json.database_path {
             self.database_path = expand_tilde(&db_path);
         }
@@ -260,6 +291,15 @@ mod tests {
         };
         config.apply_json(json);
         assert_eq!(config.notes_dir, PathBuf::from("/some/custom/notes"));
+    }
+
+    #[test]
+    fn test_config_db_mode() {
+        let mut config = Config::default();
+        assert_eq!(config.db_mode, DbMode::Tree);
+        let json: ConfigJson = serde_json::from_str(r#"{"db_mode": "ksource"}"#).unwrap();
+        config.apply_json(json);
+        assert_eq!(config.db_mode, DbMode::Ksource);
     }
 
     #[test]

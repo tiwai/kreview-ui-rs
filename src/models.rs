@@ -96,6 +96,8 @@ pub struct ReviewMetadata {
     pub total_tokens: u64,
     #[serde(rename = "suse-commit", alias = "distro-commit")]
     pub suse_commit: Option<String>,
+    #[serde(rename = "tree-commit", default)]
+    pub tree_commit: Option<String>,
     #[serde(rename = "upstream-commit")]
     pub upstream_commit: Option<String>,
 
@@ -215,6 +217,8 @@ pub struct InlineReview {
     pub subject: String,
     #[serde(rename = "suse-commit", alias = "distro-commit")]
     pub suse_commit: Option<String>,
+    #[serde(rename = "tree-commit", default)]
+    pub tree_commit: Option<String>,
     #[serde(rename = "upstream-commit")]
     pub upstream_commit: Option<String>,
     pub backport: Option<BackportInfo>,
@@ -1912,6 +1916,9 @@ impl InlineReview {
         if let Some(ref suse) = self.suse_commit {
             out.push_str(&format!("distro-commit: {}\n", suse));
         }
+        if let Some(ref tree) = self.tree_commit {
+            out.push_str(&format!("tree-commit: {}\n", tree));
+        }
         if let Some(ref upstream) = self.upstream_commit {
             out.push_str(&format!("Git-commit: {}\n", upstream));
         }
@@ -2003,6 +2010,8 @@ pub struct CommitReview {
     pub author: String,
     pub committer: String,
     pub suse_commit: Option<String>,
+    /// Expanded-tree commit ID (what the downstream repo knows about).
+    pub tree_commit: Option<String>,
     pub upstream_commit: Option<String>,
     pub reviews: HashMap<String, ReviewMetadata>,
     pub status: Status,

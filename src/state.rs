@@ -139,7 +139,7 @@ impl AppState {
         let mut loaded_commits = Vec::new();
         let mut shas_to_query = Vec::new();
         for sha in &branch.commits {
-            let commit_review = self.db.load_commit_reviews(sha, &branch.models);
+            let commit_review = self.db.load_commit_reviews(sha, &branch.models, self.config.db_mode);
             if !commit_review.reviews.is_empty() {
                 loaded_commits.push(commit_review);
                 shas_to_query.push(sha.clone());
@@ -414,6 +414,7 @@ mod tests {
                 output_tokens: 0,
                 total_tokens: 0,
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 has_pre_verification: false,
                 has_verified_result: false,
@@ -437,6 +438,7 @@ mod tests {
                 output_tokens: 0,
                 total_tokens: 0,
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 has_pre_verification: false,
                 has_verified_result: false,
@@ -451,6 +453,7 @@ mod tests {
             author: "test author".to_string(),
             committer: "test author".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             status: Status::Unread,
             reviews,
@@ -501,6 +504,7 @@ mod tests {
                 output_tokens: 0,
                 total_tokens: 0,
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 has_pre_verification: false,
                 has_verified_result: true,
@@ -515,6 +519,7 @@ mod tests {
             author: "test author".to_string(),
             committer: "test author".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             status: Status::Unread,
             reviews,
@@ -575,6 +580,7 @@ mod tests {
                 author: "cve-kpm".to_string(),
                 committer: "Takashi Iwai <tiwai@suse.de>".to_string(),
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 reviews: HashMap::new(),
                 status: Status::Unread,
@@ -585,6 +591,7 @@ mod tests {
                 author: "cve-kpm".to_string(),
                 committer: "Daniel Wagner <dwagner@suse.de>".to_string(),
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 reviews: HashMap::new(),
                 status: Status::Unread,
@@ -595,6 +602,7 @@ mod tests {
                 author: "Other Author".to_string(),
                 committer: "Takashi Iwai <tiwai@suse.de>".to_string(),
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 reviews: HashMap::new(),
                 status: Status::Unread,
@@ -658,6 +666,7 @@ mod tests {
                 output_tokens: 0,
                 total_tokens: 0,
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 has_pre_verification: false,
                 has_verified_result: false,
@@ -671,6 +680,7 @@ mod tests {
             author: "a".to_string(),
             committer: "a".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             status: Status::Unread,
             reviews,

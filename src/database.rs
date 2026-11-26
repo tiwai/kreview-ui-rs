@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+use crate::config::DbMode;
 use crate::models::{Branch, CommitReview, Model, ReviewMetadata, Status};
 
 pub struct ReviewDatabase {
@@ -175,12 +176,18 @@ impl ReviewDatabase {
         fs::read_to_string(file_path).ok()
     }
 
-    pub fn load_commit_reviews(&self, sha: &str, models: &[String]) -> CommitReview {
+    pub fn load_commit_reviews(
+        &self,
+        sha: &str,
+        models: &[String],
+        mode: DbMode,
+    ) -> CommitReview {
         let mut reviews = HashMap::new();
         let mut subject = String::new();
         let mut author = String::new();
         let mut suse_commit = None;
         let mut upstream_commit = None;
+        let mut tree_commit = None;
 
         for model_id in models {
             if let Some(metadata) = self.load_review(model_id, sha) {
@@ -188,10 +195,18 @@ impl ReviewDatabase {
                     subject = metadata.subject.clone();
                     author = metadata.author.clone();
                     suse_commit = metadata.suse_commit.clone();
+                    tree_commit = metadata.tree_commit.clone();
                     upstream_commit = metadata.upstream_commit.clone();
                 }
                 reviews.insert(model_id.clone(), metadata);
             }
+        }
+
+        // Normalize: `suse_commit` is the kernel-source commit and
+        // `tree_commit` is the expanded-tree commit, whatever the mode.
+        match mode {
+            DbMode::Tree => tree_commit = Some(sha.to_string()),
+            DbMode::Ksource => suse_commit = Some(sha.to_string()),
         }
 
         CommitReview {
@@ -200,6 +215,7 @@ impl ReviewDatabase {
             author: author.clone(),
             committer: author,
             suse_commit,
+            tree_commit,
             upstream_commit,
             reviews,
             status: Status::Unread,
@@ -212,10 +228,50 @@ mod tests {
     use super::*;
     use crate::models::Severity;
 
+    fn write_meta(root: &std::path::Path, sha: &str, extra: &str) {
+        let dir = root.join("m1").join(&sha[..2]).join(sha);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("review-metadata.json"),
+            format!(
+                r#"{{"sha":"{}","subject":"s","author":"a","upstream-commit":"u1",{}"issues-found":0}}"#,
+                sha, extra
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_db_modes_normalize_commits() {
+        let root = std::env::temp_dir().join(format!("kreview-dbmode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write_meta(&root, "aa11", r#""tree-commit":"bb22","#);
+        write_meta(&root, "cc33", r#""suse-commit":"dd44","#);
+        let db = ReviewDatabase::new(root.clone());
+        let models = vec!["m1".to_string()];
+
+        let k = db.load_commit_reviews("aa11", &models, DbMode::Ksource);
+        assert_eq!(k.suse_commit.as_deref(), Some("aa11"));
+        assert_eq!(k.tree_commit.as_deref(), Some("bb22"));
+
+        let t = db.load_commit_reviews("cc33", &models, DbMode::Tree);
+        assert_eq!(t.suse_commit.as_deref(), Some("dd44"));
+        assert_eq!(t.tree_commit.as_deref(), Some("cc33"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn test_load_review_user_reported_commit_e28aaf225408() {
         let db_path = std::path::PathBuf::from("/home/tiwai/tmp/kreviews/db");
         if !db_path.exists() {
+            return;
+        }
+        // The DB is keyed by kernel-source commit now; skip if this old
+        // expanded-tree sha is absent.
+        if !db_path
+            .join("qwen3.8-27b/e2/e28aaf2254081dadc41dee2bc1f552273747c0aa")
+            .exists()
+        {
             return;
         }
         let db = ReviewDatabase::new(db_path);

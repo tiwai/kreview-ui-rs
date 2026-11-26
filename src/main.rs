@@ -18,7 +18,7 @@ use crossterm::{
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 
-use crate::config::Config;
+use crate::config::{Config, DbMode};
 use crate::models::Severity;
 use crate::state::AppState;
 use crate::ui::TuiApp;
@@ -28,6 +28,13 @@ use crate::ui::TuiApp;
 struct Args {
     #[arg(long, help = "Path to review database directory")]
     database: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_enum,
+        help = "Database commit ID mode: tree (expanded tree, default) or ksource (kernel-source.git)"
+    )]
+    db_mode: Option<DbMode>,
 
     #[arg(long, help = "Branch name to display")]
     branch: Option<String>,
@@ -127,6 +134,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 2. Override with CLI arguments
     if let Some(db) = args.database {
         config.database_path = db;
+    }
+    if let Some(mode) = args.db_mode {
+        config.db_mode = mode;
     }
     if let Some(br) = args.branch {
         config.default_branch = br;

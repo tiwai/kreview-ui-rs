@@ -1,4 +1,5 @@
 {
+  "db_mode": "tree",
   "database_path": "/home/tiwai/tmp/kreviews/db",
   "default_branch": "SLE12-SP3-TD",
   "downstream_repo": "/home/tiwai/kernel/suse/expand/kernel",

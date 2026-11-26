@@ -150,6 +150,10 @@ impl ContentViewerState {
                 if let Some(sha) = line.split(':').nth(1) {
                     commit_info.insert("suse_sha".to_string(), sha.trim().to_string());
                 }
+            } else if line.starts_with("tree-commit:") {
+                if let Some(sha) = line.split(':').nth(1) {
+                    commit_info.insert("tree_sha".to_string(), sha.trim().to_string());
+                }
             } else if line.starts_with("Git-commit:") || line.starts_with("Verified-against:") {
                 if let Some(sha) = line.split(':').nth(1) {
                     commit_info.insert("upstream_sha".to_string(), sha.trim().to_string());
@@ -547,7 +551,12 @@ impl TuiApp {
                 let get = |k: &str| cv.commit_info.get(k).cloned().unwrap_or_default();
                 CommandContext {
                     branch,
-                    commit: get("downstream_sha"),
+                    commit: cv
+                        .commit_info
+                        .get("tree_sha")
+                        .or_else(|| cv.commit_info.get("downstream_sha"))
+                        .cloned()
+                        .unwrap_or_default(),
                     suse: get("suse_sha"),
                     upstream: get("upstream_sha"),
                     model: get("model_id"),
@@ -563,7 +572,9 @@ impl TuiApp {
                     .unwrap_or_default();
                 CommandContext {
                     branch,
-                    commit: commit.map(|c| c.sha.clone()).unwrap_or_default(),
+                    commit: commit
+                        .and_then(|c| c.tree_commit.clone())
+                        .unwrap_or_default(),
                     suse: commit
                         .and_then(|c| c.suse_commit.clone())
                         .unwrap_or_default(),
@@ -979,7 +990,12 @@ impl TuiApp {
                     s.scroll_offset = s.lines.len().saturating_sub(1);
                 }
                 KeyCode::Char('c') => {
-                    if let Some(sha) = s.commit_info.get("downstream_sha").cloned() {
+                    if let Some(sha) = s
+                        .commit_info
+                        .get("tree_sha")
+                        .or_else(|| s.commit_info.get("downstream_sha"))
+                        .cloned()
+                    {
                         show_downstream = Some(sha);
                     }
                 }
@@ -994,7 +1010,11 @@ impl TuiApp {
                     }
                 }
                 KeyCode::Char('d') => {
-                    let d_sha = s.commit_info.get("downstream_sha").cloned();
+                    let d_sha = s
+                        .commit_info
+                        .get("tree_sha")
+                        .or_else(|| s.commit_info.get("downstream_sha"))
+                        .cloned();
                     let u_sha = s.commit_info.get("upstream_sha").cloned();
                     if let (Some(d), Some(u)) = (d_sha, u_sha) {
                         show_diff = Some((d, u));
@@ -1730,7 +1750,8 @@ impl TuiApp {
             content_parts.push(format!("\n=== Upstream Commit ===\n{}\n", upstream));
         }
 
-        match self.git_viewer.show_downstream(&commit.sha) {
+        let tree_sha = commit.tree_commit.as_deref().unwrap_or(&commit.sha);
+        match self.git_viewer.show_downstream(tree_sha) {
             Ok(git_content) => {
                 content_parts.push(format!("\n=== Commit Details ===\n{}", git_content));
             }
@@ -1741,6 +1762,9 @@ impl TuiApp {
 
         let mut commit_info = HashMap::new();
         commit_info.insert("downstream_sha".to_string(), commit.sha.clone());
+        if let Some(ref tree) = commit.tree_commit {
+            commit_info.insert("tree_sha".to_string(), tree.clone());
+        }
         if let Some(ref suse) = commit.suse_commit {
             commit_info.insert("suse_sha".to_string(), suse.clone());
         }
@@ -1804,6 +1828,9 @@ impl TuiApp {
         self.screen_history.clear();
         let mut commit_info = HashMap::new();
         commit_info.insert("downstream_sha".to_string(), commit.sha.clone());
+        if let Some(ref tree) = commit.tree_commit {
+            commit_info.insert("tree_sha".to_string(), tree.clone());
+        }
         if let Some(ref suse) = commit.suse_commit {
             commit_info.insert("suse_sha".to_string(), suse.clone());
         }
@@ -1811,9 +1838,10 @@ impl TuiApp {
             commit_info.insert("upstream_sha".to_string(), upstream.clone());
         }
 
+        let tree_sha = commit.tree_commit.as_deref().unwrap_or(&commit.sha);
         match self
             .git_viewer
-            .diff_downstream_upstream(&commit.sha, commit.upstream_commit.as_deref())
+            .diff_downstream_upstream(tree_sha, commit.upstream_commit.as_deref())
         {
             Ok(content) => {
                 let u_title = commit
@@ -1849,6 +1877,9 @@ impl TuiApp {
         {
             let mut commit_info = HashMap::new();
             commit_info.insert("downstream_sha".to_string(), commit.sha.clone());
+            if let Some(ref tree) = commit.tree_commit {
+                commit_info.insert("tree_sha".to_string(), tree.clone());
+            }
             if let Some(ref suse) = commit.suse_commit {
                 commit_info.insert("suse_sha".to_string(), suse.clone());
             }
@@ -1917,6 +1948,9 @@ impl TuiApp {
 
         let mut commit_info = HashMap::new();
         commit_info.insert("downstream_sha".to_string(), commit.sha.clone());
+        if let Some(ref tree) = commit.tree_commit {
+            commit_info.insert("tree_sha".to_string(), tree.clone());
+        }
         commit_info.insert("model_id".to_string(), model_id.to_string());
         if let Some(ref suse) = commit.suse_commit {
             commit_info.insert("suse_sha".to_string(), suse.clone());
@@ -1984,6 +2018,9 @@ impl TuiApp {
 
         let mut commit_info = HashMap::new();
         commit_info.insert("downstream_sha".to_string(), commit.sha.clone());
+        if let Some(ref tree) = commit.tree_commit {
+            commit_info.insert("tree_sha".to_string(), tree.clone());
+        }
         commit_info.insert("model_id".to_string(), model_id.to_string());
         if let Some(ref suse) = commit.suse_commit {
             commit_info.insert("suse_sha".to_string(), suse.clone());
@@ -2014,7 +2051,7 @@ impl TuiApp {
                 serde_json::from_str::<crate::models::InlineReview>(&json_str)
             {
                 inline_review.committer = Some(commit.committer.clone());
-                let diff_content = self.git_viewer.show_downstream_diff(&commit.sha).ok();
+                let diff_content = self.git_viewer.show_downstream_diff(commit.tree_commit.as_deref().unwrap_or(&commit.sha)).ok();
                 let width = if let Ok((cols, _)) = crossterm::terminal::size() {
                     (cols.saturating_sub(2) as usize).max(40)
                 } else {
@@ -2062,6 +2099,9 @@ impl TuiApp {
 
                     let mut commit_info = HashMap::new();
                     commit_info.insert("downstream_sha".to_string(), commit.sha.clone());
+                    if let Some(ref tree) = commit.tree_commit {
+                        commit_info.insert("tree_sha".to_string(), tree.clone());
+                    }
                     commit_info.insert("model_id".to_string(), model_id.clone());
                     if let Some(ref suse) = commit.suse_commit {
                         commit_info.insert("suse_sha".to_string(), suse.clone());
@@ -2123,6 +2163,9 @@ impl TuiApp {
 
                     let mut commit_info = HashMap::new();
                     commit_info.insert("downstream_sha".to_string(), commit.sha.clone());
+                    if let Some(ref tree) = commit.tree_commit {
+                        commit_info.insert("tree_sha".to_string(), tree.clone());
+                    }
                     commit_info.insert("model_id".to_string(), model_id.clone());
                     if let Some(ref suse) = commit.suse_commit {
                         commit_info.insert("suse_sha".to_string(), suse.clone());
@@ -2651,6 +2694,7 @@ impl TuiApp {
         } else {
             // Highlight metadata tags in reviews
             let tags = [
+                "tree-commit:",
                 "suse-commit:",
                 "SUSE-commit:",
                 "distro-commit:",
@@ -2718,7 +2762,8 @@ impl TuiApp {
                 let before = &line[..idx];
                 let after = &line[idx + tag.len()..];
 
-                let is_sha_tag = tag == "suse-commit:"
+                let is_sha_tag = tag == "tree-commit:"
+                    || tag == "suse-commit:"
                     || tag == "SUSE-commit:"
                     || tag == "distro-commit:"
                     || tag == "Distro-commit:"
@@ -3544,6 +3589,7 @@ mod tests {
                 author: "Author A".to_string(),
                 committer: "Author A".to_string(),
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 reviews: std::collections::HashMap::new(),
                 status: Status::Unread,
@@ -3554,6 +3600,7 @@ mod tests {
                 author: "Author B".to_string(),
                 committer: "Author B".to_string(),
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 reviews: std::collections::HashMap::new(),
                 status: Status::Unread,
@@ -3564,6 +3611,7 @@ mod tests {
                 author: "Author A".to_string(),
                 committer: "Author A".to_string(),
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 reviews: std::collections::HashMap::new(),
                 status: Status::Unread,
@@ -3588,6 +3636,7 @@ mod tests {
             author: "Author A".to_string(),
             committer: "Author A".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             reviews: std::collections::HashMap::new(),
             status: Status::Unread,
@@ -3626,6 +3675,7 @@ mod tests {
                 output_tokens: 1,
                 total_tokens: 2,
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 has_pre_verification: false,
                 has_verified_result: false,
@@ -3640,6 +3690,7 @@ mod tests {
             author: "Author A".to_string(),
             committer: "Author A".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             reviews,
             status: Status::Unread,
@@ -3683,6 +3734,7 @@ mod tests {
             author: "Author A".to_string(),
             committer: "Author A".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             reviews: HashMap::new(),
             status: Status::Unread,
@@ -3901,6 +3953,7 @@ mod tests {
             output_tokens: 1,
             total_tokens: 2,
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             has_pre_verification: false,
             has_verified_result: false,
@@ -3948,6 +4001,7 @@ mod tests {
             output_tokens: 1,
             total_tokens: 2,
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             has_pre_verification: false,
             has_verified_result: true,
@@ -4013,6 +4067,7 @@ mod tests {
             author: "Author A".to_string(),
             committer: "Author A".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             reviews: std::collections::HashMap::new(),
             status: Status::Unread,
@@ -4109,6 +4164,7 @@ mod tests {
             output_tokens: 0,
             total_tokens: 0,
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             has_pre_verification: false,
             has_verified_result: true,
@@ -4123,6 +4179,7 @@ mod tests {
             author: "Author".to_string(),
             committer: "Committer".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             reviews,
             status: Status::Unread,
@@ -4186,6 +4243,7 @@ mod tests {
             output_tokens: 0,
             total_tokens: 0,
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             has_pre_verification: false,
             has_verified_result: true,
@@ -4200,6 +4258,7 @@ mod tests {
             author: "Author".to_string(),
             committer: "Committer".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             reviews,
             status: Status::Unread,
@@ -4247,6 +4306,7 @@ mod tests {
             output_tokens: 6597,
             total_tokens: 24354,
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             has_pre_verification: false,
             has_verified_result: true,
@@ -4261,6 +4321,7 @@ mod tests {
             author: "Takashi Iwai <tiwai@suse.de>".to_string(),
             committer: "Takashi Iwai <tiwai@suse.de>".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             reviews,
             status: Status::Unread,
@@ -4308,6 +4369,7 @@ mod tests {
                 output_tokens: 50,
                 total_tokens: 150,
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: None,
                 has_pre_verification: false,
                 has_verified_result: false,
@@ -4322,6 +4384,7 @@ mod tests {
             author: "Author".to_string(),
             committer: "Author".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: None,
             reviews,
             status: Status::Unread,
@@ -4576,6 +4639,7 @@ mod tests {
                 output_tokens: 50,
                 total_tokens: 150,
                 suse_commit: None,
+                tree_commit: None,
                 upstream_commit: Some("1111222233334444555566667777888899990000".to_string()),
                 has_pre_verification: true,
                 has_verified_result: false,
@@ -4590,6 +4654,7 @@ mod tests {
             author: "Dev".to_string(),
             committer: "Dev".to_string(),
             suse_commit: None,
+            tree_commit: None,
             upstream_commit: Some("1111222233334444555566667777888899990000".to_string()),
             reviews,
             status: Status::Unread,
