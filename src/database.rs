@@ -154,6 +154,31 @@ impl ReviewDatabase {
             }
         }
 
+        // Verified result is authoritative: count confirmed (non-pruned)
+        // downstream-only findings there, overriding the pre-verification count.
+        if metadata.has_verified_result {
+            if let Ok(content) = fs::read_to_string(review_dir.join("verified-result.json")) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+                    if let Some(findings) = val.get("findings").and_then(|f| f.as_array()) {
+                        let n = findings
+                            .iter()
+                            .filter(|f| {
+                                let st = f
+                                    .get("upstream-status")
+                                    .or_else(|| f.get("upstream_status"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let pruned = f.get("status").and_then(|v| v.as_str())
+                                    == Some("pruned");
+                                !pruned && st.replace('-', "_") == "downstream_only"
+                            })
+                            .count() as u32;
+                        metadata.findings_downstream_only = n;
+                    }
+                }
+            }
+        }
+
         Some(metadata)
     }
 

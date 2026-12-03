@@ -47,6 +47,7 @@ pub struct ThemeStyles {
     pub pre_verification_fg: Color,
     pub verified_result_fg: Color,
     pub findings_downstream_only_fg: Color,
+    pub findings_downstream_only_badge_fg: Color,
     pub issue_count_fg: Color,
     pub issue_fixed_fg: Color,
     pub issue_count_bg: Color,
@@ -78,6 +79,7 @@ impl ThemeStyles {
                 pre_verification_fg: Color::Yellow,
                 verified_result_fg: Color::Magenta,
                 findings_downstream_only_fg: Color::LightBlue,
+                findings_downstream_only_badge_fg: Color::Black,
                 issue_count_fg: Color::LightRed,
                 issue_fixed_fg: Color::LightGreen,
                 issue_count_bg: Color::Rgb(50, 20, 20),
@@ -105,6 +107,7 @@ impl ThemeStyles {
                 pre_verification_fg: Color::Yellow,
                 verified_result_fg: Color::Magenta,
                 findings_downstream_only_fg: Color::Blue,
+                findings_downstream_only_badge_fg: Color::White,
                 issue_count_fg: Color::Red,
                 issue_fixed_fg: Color::Green,
                 issue_count_bg: Color::Rgb(255, 220, 220),
@@ -449,9 +452,10 @@ impl TuiApp {
         ]));
         list_lines.push(Line::from(vec![
             Span::styled(
-                "    [N]            ",
+                "    DN             ",
                 Style::default()
-                    .fg(theme.findings_downstream_only_fg)
+                    .fg(theme.findings_downstream_only_badge_fg)
+                    .bg(theme.findings_downstream_only_fg)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" - ", Style::default().fg(theme.help_sep_fg)),
@@ -2544,13 +2548,18 @@ impl TuiApp {
             ));
         }
 
-        // Downstream only findings [N]
+        // Downstream-only findings D<N> (highlighted as a badge: important info)
         if has_downstream_only {
+            let badge_style = if cell_selected {
+                base_style.add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+                    .fg(theme.findings_downstream_only_badge_fg)
+                    .bg(theme.findings_downstream_only_fg)
+            };
             spans.push(Span::styled(
-                format!("[{}]", review.findings_downstream_only),
-                base_style
-                    .fg(theme.findings_downstream_only_fg)
-                    .add_modifier(Modifier::BOLD),
+                format!("D{}", review.findings_downstream_only),
+                badge_style.add_modifier(Modifier::BOLD),
             ));
         }
 
