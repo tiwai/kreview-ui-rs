@@ -1,3 +1,4 @@
+mod cache;
 mod config;
 use clap::Parser;
 mod database;
@@ -68,6 +69,9 @@ struct Args {
         help = "Show only commits with open issues (--open-only[=false])"
     )]
     open_only: Option<bool>,
+
+    #[arg(long, help = "Do not use the persistent review cache (~/.cache/kreview-ui)")]
+    no_cache: bool,
 
     #[arg(long, help = "Comma-separated list of models to show as columns")]
     models: Option<String>,
@@ -200,6 +204,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     if let Some(open_only) = args.open_only {
         config.open_only = open_only;
+    }
+    if args.no_cache {
+        config.no_cache = true;
     }
 
     // 3. Validate database path

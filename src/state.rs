@@ -3,7 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use crate::config::Config;
+use crate::cache::BranchCache;
+use crate::config::{Config, DbMode};
 use crate::database::ReviewDatabase;
 use crate::models::{Branch, CommitReview, Severity, Status};
 
@@ -127,41 +128,82 @@ impl AppState {
             if !preserved.is_empty() {
                 self.visible_models = preserved;
             } else {
-                self.visible_models = valid_models;
+                self.visible_models = valid_models.clone();
             }
         } else {
-            self.visible_models = valid_models;
+            self.visible_models = valid_models.clone();
         }
 
         self.current_branch = Some(branch.clone());
 
         // Load commits (lazy - skip commits that don't have any reviews)
-        let mut loaded_commits = Vec::new();
-        let mut shas_to_query = Vec::new();
-        for sha in &branch.commits {
-            let commit_review = self.db.load_commit_reviews(sha, &branch.models, self.config.db_mode);
-            if !commit_review.reviews.is_empty() {
-                loaded_commits.push(commit_review);
-                shas_to_query.push(sha.clone());
-            }
-        }
+        let db_mode_name = match self.config.db_mode {
+            DbMode::Tree => "tree",
+            DbMode::Ksource => "ksource",
+        };
+        let cache_path = if self.config.no_cache {
+            None
+        } else {
+            BranchCache::path_for(&self.config.database_path, branch_name)
+        };
+        let mut cache = cache_path
+            .as_ref()
+            .and_then(|p| BranchCache::load(p, db_mode_name))
+            .unwrap_or_else(|| BranchCache::new(db_mode_name));
 
-        // Batch fetch git metadata (author and committer) from downstream repo if configured
+        let (mut loaded_commits, mut cache_dirty) = self.db.load_branch_reviews(
+            &branch.commits,
+            &valid_models,
+            self.config.db_mode,
+            &mut cache,
+        );
+        let shas_in_branch: HashSet<&str> = branch.commits.iter().map(|s| s.as_str()).collect();
+
+        // Batch fetch git metadata (author and committer) from downstream repo if configured.
+        // Results are cached per SHA; only unknown SHAs are queried.
         if let Some(ref repo_path) = self.config.downstream_repo {
-            let metadata_map = fetch_commit_metadata(repo_path, &shas_to_query);
+            if cache.git_repo.as_ref() != Some(repo_path) {
+                cache.git.clear();
+                cache.git_repo = Some(repo_path.clone());
+                cache_dirty = true;
+            }
+            let before = cache.git.len();
+            cache.git.retain(|sha, _| shas_in_branch.contains(sha.as_str()));
+            cache_dirty |= cache.git.len() != before;
+
+            let to_query: Vec<String> = loaded_commits
+                .iter()
+                .filter(|c| !cache.git.contains_key(&c.sha))
+                .map(|c| c.sha.clone())
+                .collect();
+            if !to_query.is_empty() && repo_path.exists() {
+                let mut fetched = fetch_commit_metadata(repo_path, &to_query);
+                for sha in to_query {
+                    let entry = fetched.remove(&sha);
+                    cache.git.insert(sha, entry);
+                }
+                cache_dirty = true;
+            }
             for commit in &mut loaded_commits {
-                if let Some((author, committer)) = metadata_map.get(&commit.sha) {
-                    commit.author = author.clone();
-                    commit.committer = committer.clone();
-                } else {
+                match cache.git.get(&commit.sha) {
+                    Some(Some((author, committer))) => {
+                        commit.author = author.clone();
+                        commit.committer = committer.clone();
+                    }
                     // Fallback if not found in git
-                    commit.committer = commit.author.clone();
+                    _ => commit.committer = commit.author.clone(),
                 }
             }
         } else {
             // Fallback if repo not configured
             for commit in &mut loaded_commits {
                 commit.committer = commit.author.clone();
+            }
+        }
+
+        if cache_dirty {
+            if let Some(ref p) = cache_path {
+                cache.save(p);
             }
         }
 

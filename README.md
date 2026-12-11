@@ -133,6 +133,11 @@ Default filters can be configured in the JSON config and overridden by CLI flags
 - `"subject"`: Filter commits by commit subject substring. Override on CLI with `--subject <text>`.
 - `"open_only"`: Boolean; when `true`, show only commits that still have open issues (toggle at runtime with `o`). Override on CLI with `--open-only[=BOOL]`.
 
+### Review Cache
+Loading a big branch means parsing thousands of small JSON files, so the parsed results are cached per branch in `$XDG_CACHE_HOME/kreview-ui/` (default `~/.cache/kreview-ui/`). Each cached review is validated against the mtime and size of its files, so changes to the database (including in-place rewrites) are picked up automatically; only changed reviews are parsed again. Git author/committer lookups from `downstream_repo` are cached by commit as well (a commit unknown to the repo stays negative until the cache file is removed or `downstream_repo` changes).
+
+The cache is safe to delete at any time. Disable it with `--no-cache` or `"no_cache": true` in the config.
+
 ### Theme Configuration
 The application supports both **Light** and **Dark** color themes based on the `"theme"` key:
 - If `"theme"` contains the word `"light"` (e.g., `"light"`, `"ansi-light"`), it will render with the high-contrast light theme (Soft White background with Soft Black text).

@@ -43,6 +43,7 @@ pub struct Config {
     pub author: Option<String>,
     pub subject: Option<String>,
     pub open_only: bool,
+    pub no_cache: bool,
     pub commands: Vec<UserCommand>,
 }
 
@@ -63,6 +64,7 @@ pub struct ConfigJson {
     pub author: Option<String>,
     pub subject: Option<String>,
     pub open_only: Option<bool>,
+    pub no_cache: Option<bool>,
     pub commands: Option<Vec<UserCommand>>,
 }
 
@@ -95,6 +97,7 @@ impl Default for Config {
             author: None,
             subject: None,
             open_only: false,
+            no_cache: false,
             commands: Vec::new(),
         }
     }
@@ -221,6 +224,9 @@ impl Config {
         }
         if let Some(open_only) = json.open_only {
             self.open_only = open_only;
+        }
+        if let Some(no_cache) = json.no_cache {
+            self.no_cache = no_cache;
         }
         if let Some(commands) = json.commands {
             self.commands = commands

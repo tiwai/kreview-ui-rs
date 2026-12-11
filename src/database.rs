@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::cache::{BranchCache, CachedReview, FileStamps};
 use crate::config::DbMode;
 use crate::models::{Branch, CommitReview, Model, ReviewMetadata, Status};
 
@@ -93,7 +94,9 @@ impl ReviewDatabase {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned();
-                    if filename != "list" && filename != "last" {
+                    if !matches!(filename.as_str(), "list" | "last" | "missing")
+                        && !filename.starts_with('.')
+                    {
                         models.push(filename);
                     }
                 }
@@ -119,6 +122,11 @@ impl ReviewDatabase {
             return None;
         }
 
+        Self::parse_review(model_id, &review_dir)
+    }
+
+    /// Parse the review stored in `review_dir` (no existence check of the dir itself).
+    fn parse_review(model_id: &str, review_dir: &Path) -> Option<ReviewMetadata> {
         let metadata_file = review_dir.join("review-metadata.json");
         if !metadata_file.exists() {
             return None;
@@ -201,10 +209,24 @@ impl ReviewDatabase {
         fs::read_to_string(file_path).ok()
     }
 
+    #[cfg(test)]
     pub fn load_commit_reviews(
         &self,
         sha: &str,
         models: &[String],
+        mode: DbMode,
+    ) -> CommitReview {
+        let found = models
+            .iter()
+            .filter_map(|m| self.load_review(m, sha).map(|r| (m.clone(), r)))
+            .collect();
+        Self::build_commit_review(sha, found, mode)
+    }
+
+    /// Assemble a `CommitReview` from the reviews found, given in model order.
+    fn build_commit_review(
+        sha: &str,
+        found: Vec<(String, ReviewMetadata)>,
         mode: DbMode,
     ) -> CommitReview {
         let mut reviews = HashMap::new();
@@ -214,17 +236,15 @@ impl ReviewDatabase {
         let mut upstream_commit = None;
         let mut tree_commit = None;
 
-        for model_id in models {
-            if let Some(metadata) = self.load_review(model_id, sha) {
-                if subject.is_empty() {
-                    subject = metadata.subject.clone();
-                    author = metadata.author.clone();
-                    suse_commit = metadata.suse_commit.clone();
-                    tree_commit = metadata.tree_commit.clone();
-                    upstream_commit = metadata.upstream_commit.clone();
-                }
-                reviews.insert(model_id.clone(), metadata);
+        for (model_id, metadata) in found {
+            if subject.is_empty() {
+                subject = metadata.subject.clone();
+                author = metadata.author.clone();
+                suse_commit = metadata.suse_commit.clone();
+                tree_commit = metadata.tree_commit.clone();
+                upstream_commit = metadata.upstream_commit.clone();
             }
+            reviews.insert(model_id, metadata);
         }
 
         // Normalize: `suse_commit` is the kernel-source commit and
@@ -245,6 +265,95 @@ impl ReviewDatabase {
             reviews,
             status: Status::Unread,
         }
+    }
+
+    /// SHAs of `wanted` that have a directory under `model_id`, found with one
+    /// `readdir` per prefix directory instead of probing each SHA.
+    fn scan_existing_reviews(&self, model_id: &str, wanted: &HashSet<&str>) -> HashSet<String> {
+        let mut found = HashSet::new();
+        let Ok(prefixes) = fs::read_dir(self.db_path.join(model_id)) else {
+            return found;
+        };
+        for prefix in prefixes.flatten() {
+            if prefix.file_name().len() != 2 {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(prefix.path()) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if wanted.contains(name) {
+                        found.insert(name.to_string());
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Cached equivalent of calling `load_commit_reviews` for every SHA.
+    ///
+    /// Entries of `cache` whose file stamps are unchanged are reused as is;
+    /// everything else is parsed again.  `cache` is updated to match the
+    /// result.  Returns the commits that have at least one review, plus
+    /// whether the cache content changed.
+    pub fn load_branch_reviews(
+        &self,
+        shas: &[String],
+        models: &[String],
+        mode: DbMode,
+        cache: &mut BranchCache,
+    ) -> (Vec<CommitReview>, bool) {
+        let wanted: HashSet<&str> = shas.iter().map(|s| s.as_str()).collect();
+        let existing: Vec<HashSet<String>> = models
+            .iter()
+            .map(|m| self.scan_existing_reviews(m, &wanted))
+            .collect();
+
+        let mut old = std::mem::take(&mut cache.reviews);
+        let mut new = HashMap::with_capacity(old.len());
+        let mut dirty = false;
+        let mut commits = Vec::new();
+
+        for sha in shas {
+            if sha.len() < 2 {
+                continue;
+            }
+            let mut found = Vec::new();
+            for (model_id, exists) in models.iter().zip(&existing) {
+                if !exists.contains(sha) {
+                    continue;
+                }
+                let dir = self.db_path.join(model_id).join(&sha[0..2]).join(sha);
+                let stamps = FileStamps::of_dir(&dir);
+                if !stamps.has_metadata() {
+                    continue;
+                }
+                let key = BranchCache::review_key(model_id, sha);
+                let entry = match old.remove(&key) {
+                    Some(e) if e.stamps == stamps => e,
+                    _ => {
+                        let Some(meta) = Self::parse_review(model_id, &dir) else {
+                            dirty = true;
+                            continue;
+                        };
+                        dirty = true;
+                        CachedReview::new(stamps, &meta)
+                    }
+                };
+                found.push((model_id.clone(), entry.to_metadata()));
+                new.insert(key, entry);
+            }
+            if !found.is_empty() {
+                commits.push(Self::build_commit_review(sha, found, mode));
+            }
+        }
+
+        // Anything left in `old` has vanished from the branch/models.
+        dirty |= !old.is_empty();
+        cache.reviews = new;
+        (commits, dirty)
     }
 }
 
@@ -282,6 +391,123 @@ mod tests {
         let t = db.load_commit_reviews("cc33", &models, DbMode::Tree);
         assert_eq!(t.suse_commit.as_deref(), Some("dd44"));
         assert_eq!(t.tree_commit.as_deref(), Some("cc33"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn tmp_root(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("kreview-cache-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    fn load_cached(
+        db: &ReviewDatabase,
+        shas: &[&str],
+        cache: &mut BranchCache,
+    ) -> (Vec<CommitReview>, bool) {
+        let shas: Vec<String> = shas.iter().map(|s| s.to_string()).collect();
+        let models = vec!["m1".to_string()];
+        db.load_branch_reviews(&shas, &models, DbMode::Tree, cache)
+    }
+
+    #[test]
+    fn test_cached_load_matches_uncached() {
+        let root = tmp_root("eq");
+        write_meta(&root, "aa11", r#""tree-commit":"bb22","#);
+        write_meta(&root, "cc33", "");
+        let db = ReviewDatabase::new(root.clone());
+        let models = vec!["m1".to_string()];
+        let mut cache = BranchCache::new("tree");
+        let (got, dirty) = load_cached(&db, &["aa11", "cc33", "ee55"], &mut cache);
+        assert!(dirty);
+        assert_eq!(got.len(), 2, "commit without review is skipped");
+        for c in &got {
+            let want = db.load_commit_reviews(&c.sha, &models, DbMode::Tree);
+            assert_eq!(c.subject, want.subject);
+            assert_eq!(c.tree_commit, want.tree_commit);
+            assert_eq!(c.upstream_commit, want.upstream_commit);
+            assert_eq!(c.reviews["m1"].issues_found, want.reviews["m1"].issues_found);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_cache_warm_reuse_and_invalidation() {
+        let root = tmp_root("inv");
+        write_meta(&root, "aa11", "");
+        let db = ReviewDatabase::new(root.clone());
+        let mut cache = BranchCache::new("tree");
+        let (_, dirty) = load_cached(&db, &["aa11"], &mut cache);
+        assert!(dirty);
+
+        // Unchanged: nothing re-parsed, cache clean.  Poison the cached subject
+        // to prove the entry is reused rather than re-read.
+        cache.reviews.get_mut("m1/aa11").unwrap().meta.subject = "cached".into();
+        let (got, dirty) = load_cached(&db, &["aa11"], &mut cache);
+        assert!(!dirty);
+        assert_eq!(got[0].subject, "cached");
+
+        // In-place rewrite with a different size is detected.
+        let meta = root.join("m1/aa/aa11/review-metadata.json");
+        let text = std::fs::read_to_string(&meta).unwrap().replace(r#""subject":"s""#, r#""subject":"changed""#);
+        std::fs::write(&meta, text).unwrap();
+        let (got, dirty) = load_cached(&db, &["aa11"], &mut cache);
+        assert!(dirty);
+        assert_eq!(got[0].subject, "changed");
+
+        // A newly added verified-result.json updates the derived fields.
+        let dir = root.join("m1/aa/aa11");
+        std::fs::write(
+            dir.join("verified-result.json"),
+            r#"{"findings":[{"upstream-status":"downstream-only"},{"upstream_status":"downstream_only","status":"pruned"}]}"#,
+        )
+        .unwrap();
+        let (got, dirty) = load_cached(&db, &["aa11"], &mut cache);
+        assert!(dirty);
+        let r = &got[0].reviews["m1"];
+        assert!(r.has_verified_result);
+        assert_eq!(r.findings_downstream_only, 1);
+        // ...and the derived fields survive a cache round trip.
+        let f = root.join("cache.json");
+        cache.save(&f);
+        let mut loaded = BranchCache::load(&f, "tree").unwrap();
+        let (got, dirty) = load_cached(&db, &["aa11"], &mut loaded);
+        assert!(!dirty);
+        let r = &got[0].reviews["m1"];
+        assert!(r.has_verified_result);
+        assert_eq!(r.findings_downstream_only, 1);
+        assert!(BranchCache::load(&f, "ksource").is_none());
+
+        // Removing the review drops the entry.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (got, dirty) = load_cached(&db, &["aa11"], &mut loaded);
+        assert!(dirty);
+        assert!(got.is_empty());
+        assert!(loaded.reviews.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_corrupt_cache_file_is_ignored() {
+        let root = tmp_root("bad");
+        std::fs::create_dir_all(&root).unwrap();
+        let f = root.join("c.json");
+        std::fs::write(&f, "{not json").unwrap();
+        assert!(BranchCache::load(&f, "tree").is_none());
+        assert!(BranchCache::load(&root.join("nonexistent.json"), "tree").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_load_branch_ignores_missing_file() {
+        let root = tmp_root("missing");
+        let b = root.join("branches/br");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("list"), "aa11\n").unwrap();
+        std::fs::write(b.join("missing"), "aa11\n").unwrap();
+        std::fs::write(b.join("m1"), "aa11\n").unwrap();
+        let branch = ReviewDatabase::new(root.clone()).load_branch("br").unwrap();
+        assert_eq!(branch.models, vec!["m1".to_string()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
